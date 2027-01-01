@@ -236,7 +236,7 @@ const sky = (() => {
     [/light (rain|shower)|drizzle/i, 'rain', 'Light rain', .55, .35, 0],
     [/rain|shower/i, 'rain', 'Rain', .7, .65, 0],
     [/fog|mist|haze|smoke|dust/i, 'fog', 'Fog', .65, 0, 0],
-    [/overcast/i, 'cloud', 'Cloudy', .5, 0, 0],
+    [/overcast|^\s*cloudy/i, 'cloud', 'Cloudy', .5, 0, 0],
     [/mostly cloudy/i, 'cloud', 'Cloudy', .35, 0, 0],
     [/partly|few|scattered|cloud/i, 'cloud', 'Some clouds', .12, 0, 0],
     [/clear|fair|sunny/i, '', 'Clear', 0, 0, 0],
@@ -569,13 +569,13 @@ const sounds = (() => {
   const SONG = 254; // seconds
   const tune = Object.assign(new Audio(), { preload: 'none', loop: true, src: 'upload-877520d044d1105d.mp3' });
   let sound, volume, ears, heard, noise, stopping;
-  let wanted = true, began = false, from = null; // whether it should play, whether it does, and where it is to go on once it is there
+  let wanted = true, began = false, from = null, tries = 0; // whether it should play, until a pause or the next visit, whether it does, and where it is to go on once it is there
   let owed = false, lately = -9, purred = 0, munched = 0;
-  try { wanted = localStorage.getItem('music') !== 'off'; } catch {}
+  try { localStorage.removeItem('music'); } catch {} // an earlier version kept a pause for good
   const jump = () => { if (from !== null && tune.readyState && !tune.error) { tune.currentTime = from; from = null; } };
   tune.addEventListener('loadedmetadata', jump);
-  // Its first moments come once the page is done, so that it starts at the tap. Not for someone who has it off or saves data.
-  addEventListener('load', () => setTimeout(() => { if (wanted && !navigator.connection?.saveData) tune.preload = 'metadata'; }, 1200));
+  // Its first moments come once the page is done, so that it starts at the tap. Not for someone who saves data.
+  addEventListener('load', () => setTimeout(() => { if (!navigator.connection?.saveData) tune.preload = 'metadata'; }, 1200));
 
   const any = (from, to) => from + Math.random() * (to - from);
   const ready = () => sound?.state === 'running';
@@ -626,7 +626,8 @@ const sounds = (() => {
       rise = fade;
       volume.gain.cancelScheduledValues(0);
       volume.gain.value = 0;
-      tune.play().catch(({ name }) => { if (name !== 'AbortError') { began = false; tune.pause(); } });
+      const attempt = ++tries;
+      tune.play().catch(({ name }) => { if (name !== 'AbortError' && attempt === tries) { began = false; tune.pause(); } }); // the next tap tries again
     } else if (!began) swell(fade); // it was just dying away
     began = true;
   }
@@ -765,7 +766,6 @@ const sounds = (() => {
 
   function toggle() {
     wanted = !playing(); // what the button shows
-    try { localStorage.setItem('music', wanted ? 'on' : 'off'); } catch {}
     if (wanted) start(); else stop();
   }
 
@@ -775,9 +775,9 @@ const sounds = (() => {
   let scrolled = false; // a finger that has scrolled the page starts nothing
   addEventListener('pointerdown', () => { scrolled = false; });
   addEventListener('pointercancel', () => { scrolled = true; });
-  for (const end of ['pointerup', 'touchend']) addEventListener(end, event => { if (!scrolled && !event.target.closest?.('#player')) start(1.5); });
+  for (const end of ['pointerup', 'touchend', 'click']) addEventListener(end, event => { if (!scrolled && !event.target.closest?.('#play')) start(1.5); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { sound?.suspend(); tune.pause(); } else if (sound) start(); });
-  return { tap, meow, purr, munch, toggle, seek, levels, length: SONG, get playing() { return playing(); }, get position() { return position(); } };
+  return { tap, meow, purr, munch, toggle, seek, levels, length: SONG, get heard() { return !!sound; }, get playing() { return playing(); }, get position() { return position(); } };
 })();
 </script>
 
@@ -1833,7 +1833,8 @@ const sounds = (() => {
   };
   const hold = on => { held = on; seek.classList.toggle('held', on); };
   seek.addEventListener('pointerdown', event => {
-    if (event.button > 0) return;
+    const { top, bottom } = seek.getBoundingClientRect(), room = sounds.heard ? 14 : 0;
+    if (event.button > 0 || event.clientY < top - Math.min(6, room) || event.clientY > bottom + room) return; // a tap beside it only starts the song
     seek.setPointerCapture(event.pointerId);
     hold(true);
     reach(event);
