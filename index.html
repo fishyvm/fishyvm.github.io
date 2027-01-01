@@ -740,7 +740,7 @@ const sounds = (() => {
   async function start(fade) {
     try {
       if (!sound) {
-        if (navigator.audioSession) navigator.audioSession.type = 'ambient'; // other music goes on
+        if (navigator.audioSession) navigator.audioSession.type = 'playback'; // on a silent phone too; other music stops
         sound = new AudioContext();
         // A call or an alarm stops it, and may pause the song as well. It goes on after that, or with the next tap.
         const silent = () => began && !document.hidden && (!ready() || tune.paused);
