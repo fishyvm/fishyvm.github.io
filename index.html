@@ -32,7 +32,8 @@
     --wide: 273px;        /* the picture, the name and the player; the script fits it to the squares */
     --name-from: #000;    /* the name's gradient: black */
     --name-to: #202128;   /* to a dark gray that still reads on the blue */
-    --lift: drop-shadow(0 0 1px rgb(220 228 246 / .55)) drop-shadow(0 0 7px rgb(220 228 246 / .5)); /* a soft light behind the name, so that it reads over a dark cat */
+    --halo: 0; /* how much more of it there is at night */
+    --lift: drop-shadow(0 0 1px rgb(220 228 246 / calc(.55 + .45 * var(--halo)))) drop-shadow(0 0 1.5px rgb(220 228 246 / var(--halo))) drop-shadow(0 0 2px rgb(220 228 246 / calc(.8 * var(--halo)))) drop-shadow(0 0 7px rgb(220 228 246 / calc(.5 + .35 * var(--halo)))); /* a soft light behind the name, so that it reads over a dark cat */
     --thought: #26325f;   /* the status bubble */
     --clean: #fff;        /* the status and the player */
     --room: 0px;          /* how far the background goes on above and below the page */
@@ -205,8 +206,105 @@
   #line:focus-visible + #track { outline: 2px solid; outline-offset: 3px; }
   #times { display: flex; justify-content: space-between; font-size: 11px; font-variant-numeric: tabular-nums; opacity: .8; pointer-events: none; }
   @media (prefers-reduced-motion: reduce) { #play, #play g, #track { transition: none; } }
+  /* New York's time and weather. Its place is there from the start, so that nothing moves when the weather comes. */
+  #here { display: flex; align-items: center; justify-content: space-between; height: 18px; margin: 10px 0 0; color: var(--clean);
+    font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; text-shadow: var(--shade); }
+  #air { display: flex; align-items: center; gap: 6px; }
+  #air svg { width: 18px; height: 18px; fill: currentColor; shape-rendering: crispEdges; filter: drop-shadow(0 1px 2px rgb(24 34 80 / .6)); }
+  @media (max-width: 300px) { #here { font-size: 11px; } }
+  @media (max-height: 370px) { #here { display: none; } } /* no room over the arrow */
 </style>
-<noscript><style>#player, #days { display: none; }</style></noscript> <!-- they would be dead, or empty -->
+<script>
+// The sky over New York, wherever the visitor is: night, dawn, day or dusk after the real sun there, and its weather.
+const sky = (() => {
+  const LATITUDE = 40.78, LONGITUDE = -73.97; // Central Park
+  // The page's colors by how high the sun is, in degrees: the blue at the top, at the foot of the first screen, and at the end.
+  const HOURS = [
+    [-9, [38, 52, 110], [25, 35, 82], [18, 26, 64]],
+    [-3, [70, 80, 150], [108, 82, 146], [44, 52, 108]],
+    [3, [88, 110, 182], [124, 102, 170], [54, 70, 132]],
+    [10, [95, 123, 192], [67, 90, 156], [52, 73, 129]],
+  ];
+  // By the words of the weather service: the picture, its name here, how gray the sky is, and how much rain and snow falls.
+  const KINDS = [
+    [/thunder/i, 'rain', 'Storm', .8, 1, 0],
+    [/sleet|ice|freezing|wintry|rain.*snow|snow.*rain/i, 'snow', 'Sleet', .7, .35, .35],
+    [/blizzard|heavy snow/i, 'snow', 'Heavy snow', .7, 0, 1],
+    [/light snow|flurr|snow grains/i, 'snow', 'Light snow', .5, 0, .35],
+    [/snow/i, 'snow', 'Snow', .6, 0, .65],
+    [/heavy (rain|shower)/i, 'rain', 'Heavy rain', .8, 1, 0],
+    [/light (rain|shower)|drizzle/i, 'rain', 'Light rain', .55, .35, 0],
+    [/rain|shower/i, 'rain', 'Rain', .7, .65, 0],
+    [/fog|mist|haze|smoke|dust/i, 'fog', 'Fog', .65, 0, 0],
+    [/overcast/i, 'cloud', 'Cloudy', .5, 0, 0],
+    [/mostly cloudy/i, 'cloud', 'Cloudy', .35, 0, 0],
+    [/partly|few|scattered|cloud/i, 'cloud', 'Some clouds', .12, 0, 0],
+    [/clear|fair|sunny/i, '', 'Clear', 0, 0, 0],
+  ];
+  const RAD = Math.PI / 180, sin = angle => Math.sin(angle * RAD), cos = angle => Math.cos(angle * RAD);
+
+  function sun(time) { // how high it is there
+    const days = time / 864e5 - 10957.5, around = 357.529 + .98560028 * days;
+    const along = 280.459 + .98564736 * days + 1.915 * sin(around) + .02 * sin(2 * around), tilt = 23.437;
+    const east = Math.atan2(cos(tilt) * sin(along), cos(along)) / RAD, north = Math.asin(sin(tilt) * sin(along)) / RAD;
+    const hour = (18.697374558 + 24.06570982441908 * days) * 15 + LONGITUDE - east;
+    return Math.asin(sin(LATITUDE) * sin(north) + cos(LATITUDE) * cos(north) * cos(hour)) / RAD;
+  }
+
+  const self = { night: 0, gray: 0, rain: 0, snow: 0, kind: null, words: '', changed() {} };
+  const mix = (a, b, part) => a.map((value, i) => value + (b[i] - value) * part);
+  const hex = color => '#' + color.map(value => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')).join('');
+
+  self.paint = () => {
+    const high = sun(Date.now()), last = HOURS.length - 1;
+    let i = 0;
+    while (i < last - 1 && high > HOURS[i + 1][0]) i++;
+    const part = Math.max(0, Math.min(1, (high - HOURS[i][0]) / (HOURS[i + 1][0] - HOURS[i][0])));
+    self.night = Math.max(0, Math.min(1, (1 - high) / 9));
+    const [accent, bottom, deep] = [1, 2, 3].map(n => {
+      const color = mix(HOURS[i][n], HOURS[i + 1][n], part), light = color[0] * .3 + color[1] * .59 + color[2] * .11;
+      return mix(color, [light * .86, light * .95, light * 1.16], self.gray * .8).map(value => value * (1 - .16 * self.gray));
+    });
+    // What an iPhone makes of the top one in the bar over the page: stronger, and a little brighter.
+    const light = accent[0] * .3 + accent[1] * .59 + accent[2] * .11;
+    const colors = { accent, bottom, deep, bar: accent.map(value => value * 1.25 - light * .25 + 7.8) };
+    const style = document.documentElement.style;
+    for (const name in colors) style.setProperty('--' + name, hex(colors[name]));
+    style.setProperty('--halo', self.night.toFixed(2));
+    style.setProperty('--thought', hex(mix([38, 50, 95], [92, 108, 176], self.night))); // the bubble is lighter than the night
+    document.querySelector('meta[name="theme-color"]').content = hex(accent);
+    self.changed();
+  };
+
+  self.set = words => {
+    const kind = KINDS.find(([says]) => says.test(words ?? ''));
+    [, self.kind, self.words, self.gray, self.rain, self.snow] = kind ?? [0, null, '', 0, 0, 0];
+    self.paint();
+  };
+
+  // What was read a little earlier is right at once.
+  const LATELY = 54e5; // an hour and a half
+  try { const { words, heat, at } = JSON.parse(localStorage.getItem('sky')); if (Date.now() - at < LATELY) { self.heat = heat; self.set(words); } } catch {}
+  self.paint();
+
+  // The National Weather Service's own station there. It is free for everyone, and needs no key.
+  self.read = async () => {
+    try {
+      const answer = await fetch('https://api.weather.gov/stations/KNYC/observations?limit=6', { signal: AbortSignal.timeout?.(9000) });
+      if (!answer.ok) return;
+      const seen = (await answer.json()).features.map(({ properties }) => ({ words: properties.textDescription, at: Date.parse(properties.timestamp), heat: properties.temperature?.value }))
+        .filter(({ at }) => Date.now() - at < 2 * LATELY).sort((a, b) => b.at - a.at);
+      const words = seen.find(({ words }) => words)?.words ?? '', heat = seen.find(({ heat }) => Number.isFinite(heat))?.heat ?? null;
+      if (!words && heat === null) return;
+      self.heat = heat;
+      self.set(words);
+      try { localStorage.setItem('sky', JSON.stringify({ words, heat, at: Date.now() })); } catch {}
+    } catch {} // then only the time is there
+  };
+  return self;
+})();
+</script>
+<noscript><style>#player, #days, #here { display: none; }</style></noscript> <!-- they would be dead, or empty -->
 </head>
 <body>
 <div id="background" aria-hidden="true"><canvas></canvas><canvas></canvas></div>
@@ -247,6 +345,7 @@
         </div>
         <div id="times" aria-hidden="true"><span>0:00</span><span>-4:14</span></div>
       </div>
+      <p id="here"><span id="clock"></span><span id="air"></span></p>
     </div>
   </div>
   <a id="more" href="#year" draggable="false" aria-label="More: 2027"><svg viewBox="0 0 8 5" aria-hidden="true"><path d="M0 0h1v1h1v1h1v1h2v-1h1v-1h1v-1h1v2h-1v1h-1v1h-1v1h-2v-1h-1v-1h-1v-1h-1z"/></svg></a>
@@ -280,6 +379,8 @@ uniform float cell, above, room, view, whole; // above: how much of the page is 
 uniform float picture, melt, light; // the picture shown, how far the next one has come through, and how bright
 uniform vec3 accent, bottom, deep, bar, pixel, white;
 const int TAPS = 8;
+uniform vec4 weather;     // how much it is night, how much rain and snow falls, and how far it has come down, 0 to 1
+uniform vec4 calm;        // where the name and the player are, in the same dots as the stars
 uniform vec4 taps[TAPS];  // where each was, how many seconds ago, and how strong it still is; 0 for none
 const float TAU = 6.2831853;
 
@@ -306,7 +407,7 @@ float solid(float picture, float row, vec2 random) {
 
 vec4 planned(float across, float down) { return texture2D(plan, vec2(across + .5, down + .5) / wide); }
 
-void main() {
+void squares() {
   float down = above + size.y - gl_FragCoord.y; // from the top of the page
   vec2 at = vec2(gl_FragCoord.x, down) - origin;
   vec2 place = floor(at / cell);
@@ -396,6 +497,54 @@ void main() {
   }
   ringed = floor(ringed * 5. + .5) / 5.; // in five steps, like the rest
   gl_FragColor.rgb = mix(color, white, ringed * .42);
+}
+
+// What is in the sky, on top of the squares and behind the cats. All of it is made of quarters of a square.
+void main() {
+  squares();
+  if (weather.x + weather.y + weather.z <= 0.) return;
+  float down = above + size.y - gl_FragCoord.y, part = cell / 4., deep = (down - room) / view;
+  vec2 dot_ = floor((vec2(gl_FragCoord.x, down) - origin) / part);
+  float here = (room > 0. ? smoothstep(.04, .5, (down - room) / room + .5) : 1.) * (1. - smoothstep(.72, .98, deep)), add = 0.;
+  if (here <= 0.) return;
+
+  if (weather.x > .3) {
+    float dark = (weather.x - .3) / .7;
+    // The moon: a round of squares, and what a second round leaves of it. Its light lies around it.
+    vec2 from = dot_ - floor((vec2(size.x * .8, room + view * .13) - origin) / part);
+    float off = length(from + .5);
+    if (off < 13.) {
+      float bite = length(from + vec2(6.5, 2.5));
+      if (bite > 11.5) { gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(white, vec3(1., .97, .86), .7), dark * here); return; }
+    }
+    add = .16 * dark * exp(-max(0., off - 11.) / 16.);
+    // The stars: in one of thirty squares, most of them a dot, and some with four rays. Each has its own beat.
+    vec2 home = floor(dot_ / 4.), in_ = dot_ - home * 4.;
+    vec2 star = texture2D(cells, (home + vec2(91.5, 37.5)) / 256.).ra;
+    bool words = all(greaterThan(dot_, calm.xy)) && all(lessThan(dot_, calm.zw));
+    if (star.x > .966 && off > 20. && !words) {
+      float beat = .55 + .45 * sin(TAU * ((picture + melt) / 6. * (star.y > .5 ? 2. : 1.) + star.y * 7.)), ray = abs(in_.x - 1.) + abs(in_.y - 1.);
+      if (ray < .5) add = max(add, dark * (.35 + .65 * beat));
+      else if (ray < 1.5 && star.x > .988) add = max(add, dark * .6 * beat);
+    }
+  }
+  if (weather.y > 0.) { // each column of dots has its own drops, in two speeds
+    vec2 lane = texture2D(cells, vec2(dot_.x + .5, 77.5) / 256.).ra;
+    if (lane.x < .07 + weather.y * .2) {
+      float drop = mod(dot_.y + floor(lane.y * 96.) - floor(weather.w * (lane.x < .1 ? 4. : 3.) * 96.), 96.);
+      if (drop < 8.) add = max(add, .2 + drop * .065);
+    }
+  }
+  if (weather.z > 0.) { // flakes of two by two, that sway
+    float lane = floor(dot_.x / 6.);
+    vec2 flake = texture2D(cells, vec2(lane + .5, 133.5) / 256.).ra;
+    if (flake.x < .2 + weather.z * .6) {
+      float fall = weather.w * (flake.x < .3 ? 2. : 1.);
+      vec2 on = vec2(dot_.x - lane * 6. - floor(2.5 + 2. * sin(TAU * (fall * 3. + flake.y * 5.))), mod(dot_.y + floor(flake.y * 72.) - floor(fall * 72.), 72.));
+      if (on.x >= 0. && on.x < 2. && on.y < 2.) add = max(add, .8);
+    }
+  }
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, white, add * here);
 }
 </script>
 
@@ -672,6 +821,7 @@ const sounds = (() => {
   const taps = [];     // each: where and when it was, and how strong its ring is
   let bubble, clear = 0; // where the status is, and for how long its bubble stays away
   let gone = false;      // whether the status has left for good
+  let fallen = 0;        // how far the rain or the snow has come down
   // Every place is measured from the top of the page. room: how far the background goes on above and below it;
   // view: how high the first screen is; side: a square and its gap, in the screen's own pixels; edge: where the first one is.
   // up: how far the page has moved up; whole: how long it is.
@@ -716,9 +866,9 @@ const sounds = (() => {
     let above = 0, high = 0, fresh = true; // fresh: it has to be drawn, whether something moved or not
     let part = 0;        // how much of it was drawn last, from its top
     // What was drawn last, and what would be now.
-    let was = new Float32Array(6 + TAPS * 4), is = new Float32Array(6 + TAPS * 4);
+    let was = new Float32Array(10 + TAPS * 4), is = new Float32Array(10 + TAPS * 4);
     let old = new Float32Array(4096), points = new Float32Array(4096), olds = 0, many = 0;
-    const order = [], rings = is.subarray(6);
+    const order = [], rings = is.subarray(10);
 
     // A shader, with its inputs by name.
     function build(id, place = 'attribute vec2 corner; void main() { gl_Position = vec4(corner, 0, 1); }') {
@@ -776,14 +926,20 @@ const sounds = (() => {
       gl.uniform1i(sprites.sheet, 1);
       wake();
 
+      color();
+    }
+
+    // The colors of the page, which change with the sky.
+    function color() {
       const rgb = name => root.getPropertyValue(name).trim().match(/[\da-f]{2}/gi).map(part => parseInt(part, 16) / 255);
       const accent = rgb('--accent'), white = rgb('--white'), calm = +root.getPropertyValue('--calm');
       gl.useProgram(pixels.program);
       gl.uniform1i(pixels.plan, 2);
-      gl.uniform1f(pixels.light, +root.getPropertyValue('--glow'));
+      gl.uniform1f(pixels.light, +root.getPropertyValue('--glow') * (1 - .45 * sky.night));
       for (const name of ['accent', 'bottom', 'deep', 'bar', 'white']) gl.uniform3fv(pixels[name], rgb('--' + name));
       gl.clearColor(...rgb('--bottom'), 1);
       gl.uniform3fv(pixels.pixel, accent.map((part, i) => white[i] + (part - white[i]) * calm));
+      fresh = true;
     }
 
     // from and high: where on the page it starts, and its height. Everything is in the screen's own pixels, so that the squares stay sharp.
@@ -836,6 +992,12 @@ const sounds = (() => {
       is[3] = above && wave;
       is[4] = moving ? rush : 0;
       is[5] = moving ? travel : 0;
+      if (!above) { // the weather is over the first screen alone
+        is[6] = sky.night * Math.max(0, 1 - sky.gray * 1.6); // clouds hide the moon and the stars
+        is[7] = still.matches ? 0 : sky.rain;
+        is[8] = still.matches ? 0 : sky.snow;
+        is[9] = is[7] + is[8] && fallen;
+      }
       for (let i = 0; i < TAPS; i++) {
         const tap = taps[i];
         rings[i * 4] = tap ? tap.x * density : 0;
@@ -881,6 +1043,7 @@ const sounds = (() => {
       gl.uniform1f(pixels.wave, is[3]);
       gl.uniform1f(pixels.rush, is[4]);
       gl.uniform1f(pixels.travel, is[5]);
+      gl.uniform4f(pixels.weather, is[6], is[7], is[8], is[9]);
       gl.uniform4fv(pixels['taps[0]'], rings);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (many && sheet.naturalWidth) {
@@ -901,7 +1064,13 @@ const sounds = (() => {
     canvas.addEventListener('webglcontextlost', event => { event.preventDefault(); canvas.style.visibility = 'hidden'; });
     canvas.addEventListener('webglcontextrestored', () => { setup(); fit(above, high); canvas.style.visibility = ''; });
     setup();
-    return { wake, fit, draw };
+    const leave = ({ left, right, top, bottom }) => {
+      const dot = side / 4;
+      gl.useProgram(pixels.program);
+      gl.uniform4f(pixels.calm, ...[[left + 9, edge], [top, 0], [right - 9, edge], [bottom - 42, 0]].map(([value, from]) => (value * density - from) / dot));
+      fresh = true;
+    };
+    return { wake, fit, draw, color, leave };
   }
 
   // How far the page has moved up. On an iPhone it starts a little down, so that the background is behind the bar at the top.
@@ -1023,6 +1192,7 @@ const sounds = (() => {
       for (const cat of cats) { move(cat); if (cat.goal) move(cat.goal); }
       meals.forEach(move);
     }
+    if (keep) upper.leave(keep);
     gather();
     const picture = status.parentElement.getBoundingClientRect(), left = picture.left + status.offsetLeft, over = picture.top + up + status.offsetTop;
     bubble = { left, top: over - 10, right: left + status.offsetWidth, bottom: over + status.offsetHeight };
@@ -1092,7 +1262,7 @@ const sounds = (() => {
       cats.push({
         ...open(), number, coat: number % SHEET.coats, left: number % 2 > 0, ran: 0, calls: 0,
         speed: any(150, 270), wits: any(.04, .42), voice: Math.random(), // how fast it runs, and how long it takes to notice
-        doing: one(['sit', 'sit', 'sleep', 'wash']), until: any(1, 7), since: 0, goal: null,
+        doing: sky.night > .6 && Math.random() < .88 ? 'sleep' : one(['sit', 'sit', 'sleep', 'wash']), until: sky.night > .6 ? any(20, 90) : any(1, 7), since: 0, goal: null,
       });
     }
   }
@@ -1157,7 +1327,8 @@ const sounds = (() => {
       leave(cat);
       Object.assign(cat, { goal: open(), strolls: true, home: true, way: undefined });
       start(cat, 'run');
-    } else if (cat.doing === 'yawn') start(cat, 'sleep', any(8, 20));
+    } else if (cat.doing === 'yawn') start(cat, 'sleep', sky.night > .6 ? any(40, 120) : any(8, 20)); // through the night
+    else if (sky.night > .6 && cat.home !== false && Math.random() < .7) start(cat, 'yawn', 1.1);
     else {
       const next = one(cat.home === false ? ['sit', 'wash', 'scratch'] : ['sit', 'wash', 'scratch', 'yawn', 'yawn']);
       start(cat, next, { sit: any(2, 5), wash: any(2, 4), scratch: any(1, 2), yawn: 1.1 }[next]);
@@ -1403,6 +1574,7 @@ const sounds = (() => {
     look();
     dash(passed);
     phase = (phase + pace * passed + 6) % 6;
+    fallen = (fallen + passed * (sky.rain > sky.snow ? .5 : .1)) % 1;
     if (up < room + view) prowl(passed); else spread(passed);
     if (!plan) return;
     rise(passed);
@@ -1413,6 +1585,7 @@ const sounds = (() => {
   if (upper) { // without it there is a plain gradient, and the year in words
     document.documentElement.classList.add('drawn');
     fit();
+    sky.changed = () => { upper.color(); lower?.color(); if (still.matches) draw(); };
     const ready = () => { upper.wake(); lower?.wake(); draw(); };
     sheet.decode().then(ready, () => {});
     requestAnimationFrame(step);
@@ -1690,6 +1863,46 @@ const sounds = (() => {
     });
   }
   show();
+}
+</script>
+<script>
+{
+  // New York's time, and its weather beside it. The pictures are nine small squares wide.
+  const ICONS = {
+    sun: '....#.... .#.....#. ...###... ..#####.. #.#####.# ..#####.. ...###... .#.....#. ....#....',
+    moon: '...###... ..###.... .###..... .###..... .###..... .####...# ..#######  ...#####. .........',
+    cloud: '......... ...###... ..#####.. .######## ######### ######### .#######. ......... .........',
+    rain: '...###... ..#####.. .######## ######### .#######. ......... .#..#..#. #..#..#.. .........',
+    snow: '...###... ..#####.. .######## ######### .#######. ......... .#..#..#. ......... ..#..#...',
+    fog: '......... .#######. ......... ######### ......... .#######. ......... ..#####.. .........',
+  };
+  const draw = name => ICONS[name].split(/ +/).map((row, y) => row.replace(/#+/g, (run, x) => `|M${x} ${y}h${run.length}v1h-${run.length}z`).replace(/[.]/g, '')).join('').replace(/[|]/g, '');
+  const [clock, air] = ['clock', 'air'].map(id => document.getElementById(id));
+  const time = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' });
+  let drawn;
+  const put = (element, text) => { if (element.textContent !== text) element.textContent = text; };
+  function write() {
+    put(clock, 'New York ' + time.format(Date.now()));
+    const name = sky.kind || (sky.kind === '' ? sky.night > .5 ? 'moon' : 'sun' : ''), heat = Number.isFinite(sky.heat) ? Math.round(sky.heat * 1.8 + 32) + '\u00b0' : '';
+    const now = name + '|' + heat + '|' + sky.words;
+    if (now === drawn) return;
+    drawn = now;
+    air.innerHTML = name ? `<svg viewBox="0 0 9 9" aria-hidden="true"><path d="${draw(name)}"/></svg>` : '';
+    air.append([heat, sky.words].filter(Boolean).join(' '));
+  }
+  let read = 0;
+  function minute() {
+    if (document.hidden) return;
+    if (Date.now() - read > 6e5) { read = Date.now(); sky.read().then(write); }
+    sky.paint();
+    write();
+  }
+  write();
+  minute();
+  const next = () => setTimeout(() => { minute(); next(); }, 60050 - Date.now() % 6e4); // right when the minute turns
+  next();
+  document.addEventListener('visibilitychange', minute);
+  addEventListener('pageshow', minute);
 }
 </script>
 </body>
